@@ -1,0 +1,29 @@
+services:
+  - type: web
+    name: briefready-backend
+    runtime: node
+    rootDir: backend
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: MONGO_URI
+        sync: false
+      - key: JWT_SECRET
+        sync: false
+      - key: FRONTEND_URL
+        sync: false
+      - key: BACKEND_CALLBACK_URL
+        sync: false
+      - key: WEBHOOK_SECRET
+        sync: false
+      - key: N8N_REQUIREMENT_ANALYSIS_WEBHOOK_URL
+        sync: false
+      - key: N8N_UI_GENERATION_WEBHOOK_URL
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: PREVIEW_DEPLOYMENT_API_KEY
+        sync: false

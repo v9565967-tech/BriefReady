@@ -1,0 +1,144 @@
+{
+  "name": "BriefReady - Workflow 2: Automatic UI Generation & Preview Deployment",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "briefready-generate-ui",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "webhook-trigger-2",
+      "name": "Webhook: Receive Approved Scope",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [180, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const body = $input.first().json.body;\nconst reqList = (body.approvedRequirements || []).map(r => `- [${r.category}] ${r.description}`).join('\\n');\nconst delivList = (body.approvedDeliverables || []).map(d => `- ${d}`).join('\\n');\nconst qaList = (body.clarificationAnswers || []).map(q => `- Q: ${q.question}\\n  A: ${q.answer}`).join('\\n');\n\nconst prompt = `Generate a complete, modern React + Vite + Tailwind CSS v4 frontend application for \"${body.projectName}\".\n\nApproved Requirements:\n${reqList || 'None'}\n\nApproved Deliverables:\n${delivList || 'None'}\n\nClarification Answers:\n${qaList || 'None'}\n\nFreelancer Notes:\n${body.projectNotes || 'None'}\n\nReturn ONLY valid JSON with this exact schema:\n{\n  \"generatedPages\": [\"Home\", \"...\"],\n  \"files\": {\n    \"package.json\": \"...\",\n    \"index.html\": \"...\",\n    \"vite.config.js\": \"...\",\n    \"src/main.jsx\": \"...\",\n    \"src/index.css\": \"...\",\n    \"src/App.jsx\": \"...\"\n  }\n}\nEnsure package.json includes react, react-dom, lucide-react, vite, @vitejs/plugin-react, tailwindcss, @tailwindcss/vite and scripts.build = \"vite build\".`;\n\nreturn [{ json: { ...body, prompt } }];"
+      },
+      "id": "build-ui-prompt",
+      "name": "Build UI Generation Prompt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [420, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.statusCallbackUrl }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Content-Type", "value": "application/json" },
+            { "name": "x-webhook-secret", "value": "={{ $json.webhookSecret }}" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ projectId: $json.projectId, jobId: $json.jobId, status: 'Generating UI', message: 'Generating React components with Gemini...' }) }}"
+      },
+      "id": "status-generating-ui",
+      "name": "Status: Generating UI",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [640, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={{$env.GEMINI_API_KEY}}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [{ "name": "Content-Type", "value": "application/json" }]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"contents\": [{ \"parts\": [{ \"text\": {{ JSON.stringify($('Build UI Generation Prompt').first().json.prompt) }} }] }],\n  \"generationConfig\": { \"responseMimeType\": \"application/json\" }\n}",
+        "options": { "timeout": 90000 }
+      },
+      "id": "gemini-generate-ui",
+      "name": "Gemini: Generate React Code",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [880, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const ctx = $('Build UI Generation Prompt').first().json;\nconst geminiRes = $input.first().json;\nconst rawText = geminiRes?.candidates?.[0]?.content?.parts?.[0]?.text || '{}';\nlet parsed;\ntry {\n  parsed = JSON.parse(rawText);\n} catch (err) {\n  throw new Error('Gemini returned invalid JSON for generated UI files.');\n}\nconst filesObj = parsed.files || {};\nconst required = ['package.json', 'index.html', 'src/main.jsx', 'src/App.jsx'];\nfor (const req of required) {\n  if (!filesObj[req]) throw new Error(`Missing required generated file: ${req}`);\n}\nconst vercelFiles = Object.entries(filesObj).map(([file, data]) => ({ file, data }));\nconst slug = (ctx.projectName || 'briefready-preview').toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 32);\nreturn [{\n  json: {\n    ...ctx,\n    generatedPages: parsed.generatedPages || ['Home'],\n    vercelPayload: {\n      name: `br-${slug}-${String(ctx.projectId).slice(-6)}`,\n      files: vercelFiles,\n      projectSettings: { framework: 'vite' }\n    }\n  }\n}];"
+      },
+      "id": "validate-generated-files",
+      "name": "Validate Files & Prepare Deploy",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1120, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.vercel.com/v13/deployments",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Authorization", "value": "=Bearer {{ $env.PREVIEW_DEPLOYMENT_API_KEY }}" },
+            { "name": "Content-Type", "value": "application/json" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.vercelPayload) }}",
+        "options": { "timeout": 60000 }
+      },
+      "id": "deploy-vercel-preview",
+      "name": "Vercel: Deploy Isolated Preview",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1360, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Validate Files & Prepare Deploy').first().json.callbackUrl }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Content-Type", "value": "application/json" },
+            { "name": "x-webhook-secret", "value": "={{ $('Validate Files & Prepare Deploy').first().json.webhookSecret }}" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ projectId: $('Validate Files & Prepare Deploy').first().json.projectId, jobId: $('Validate Files & Prepare Deploy').first().json.jobId, generationStatus: 'ready', previewUrl: 'https://' + $json.url, deploymentId: $json.id, generatedPages: $('Validate Files & Prepare Deploy').first().json.generatedPages, message: 'UI generated and deployed successfully' }) }}"
+      },
+      "id": "callback-backend-2",
+      "name": "Callback: Save Preview URL",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1600, 300]
+    }
+  ],
+  "connections": {
+    "Webhook: Receive Approved Scope": {
+      "main": [[{ "node": "Build UI Generation Prompt", "type": "main", "index": 0 }]]
+    },
+    "Build UI Generation Prompt": {
+      "main": [[{ "node": "Status: Generating UI", "type": "main", "index": 0 }]]
+    },
+    "Status: Generating UI": {
+      "main": [[{ "node": "Gemini: Generate React Code", "type": "main", "index": 0 }]]
+    },
+    "Gemini: Generate React Code": {
+      "main": [[{ "node": "Validate Files & Prepare Deploy", "type": "main", "index": 0 }]]
+    },
+    "Validate Files & Prepare Deploy": {
+      "main": [[{ "node": "Vercel: Deploy Isolated Preview", "type": "main", "index": 0 }]]
+    },
+    "Vercel: Deploy Isolated Preview": {
+      "main": [[{ "node": "Callback: Save Preview URL", "type": "main", "index": 0 }]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

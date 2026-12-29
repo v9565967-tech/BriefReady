@@ -1,0 +1,98 @@
+{
+  "name": "BriefReady - Workflow 1: Requirement Analysis",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "briefready-analyze",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "webhook-trigger-1",
+      "name": "Webhook: Receive Brief",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [200, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={{$env.GEMINI_API_KEY}}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"contents\": [\n    {\n      \"parts\": [\n        {\n          \"text\": \"You are a senior technical business analyst. Analyze the following client project brief and return ONLY valid JSON with these exact keys: confirmedRequirements (string[]), unclearRequirements (string[]), missingRequirements (string[]), deliverables (string[]), clarificationQuestions (string[]).\\n\\nRules:\\n- Confirmed: Clearly specified by the client.\\n- Unclear: Mentioned but insufficiently explained.\\n- Missing: Important information not provided.\\n- Deliverables: Expected project outputs.\\n- Clarification questions: Specific questions the freelancer should ask the client.\\n- Do NOT invent requirements or silently assume missing information.\\n\\nProject Name: {{ $json.body.projectName }}\\nClient: {{ $json.body.clientName }}\\nOriginal Brief:\\n{{ $json.body.originalBrief }}\"\n        }\n      ]\n    }\n  ],\n  \"generationConfig\": {\n    \"responseMimeType\": \"application/json\"\n  }\n}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "gemini-analyze",
+      "name": "Gemini: Analyze Brief",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const webhookData = $('Webhook: Receive Brief').first().json.body;\nconst geminiRes = $input.first().json;\nconst rawText = geminiRes?.candidates?.[0]?.content?.parts?.[0]?.text || '{}';\nlet parsed;\ntry {\n  parsed = JSON.parse(rawText);\n} catch (e) {\n  parsed = {\n    confirmedRequirements: [],\n    unclearRequirements: [],\n    missingRequirements: ['AI response could not be parsed as JSON.'],\n    deliverables: [],\n    clarificationQuestions: []\n  };\n}\nreturn [{\n  json: {\n    callbackUrl: webhookData.callbackUrl,\n    webhookSecret: webhookData.webhookSecret,\n    payload: {\n      projectId: webhookData.projectId,\n      requestId: webhookData.requestId,\n      confirmedRequirements: Array.isArray(parsed.confirmedRequirements) ? parsed.confirmedRequirements : [],\n      unclearRequirements: Array.isArray(parsed.unclearRequirements) ? parsed.unclearRequirements : [],\n      missingRequirements: Array.isArray(parsed.missingRequirements) ? parsed.missingRequirements : [],\n      deliverables: Array.isArray(parsed.deliverables) ? parsed.deliverables : [],\n      clarificationQuestions: Array.isArray(parsed.clarificationQuestions) ? parsed.clarificationQuestions : []\n    }\n  }\n}];"
+      },
+      "id": "parse-analysis",
+      "name": "Parse Structured Output",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [720, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.callbackUrl }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "x-webhook-secret",
+              "value": "={{ $json.webhookSecret }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.payload) }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "callback-backend-1",
+      "name": "Callback: Save Analysis",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [980, 300]
+    }
+  ],
+  "connections": {
+    "Webhook: Receive Brief": {
+      "main": [[{ "node": "Gemini: Analyze Brief", "type": "main", "index": 0 }]]
+    },
+    "Gemini: Analyze Brief": {
+      "main": [[{ "node": "Parse Structured Output", "type": "main", "index": 0 }]]
+    },
+    "Parse Structured Output": {
+      "main": [[{ "node": "Callback: Save Analysis", "type": "main", "index": 0 }]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}
