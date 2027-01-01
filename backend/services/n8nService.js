@@ -49,6 +49,7 @@ const triggerRequirementAnalysisWebhook = async (project, requestId) => {
     clientEmail: project.clientEmail,
     projectName: project.projectName,
     originalBrief: project.originalBrief,
+    projectDescription: project.originalBrief,
     referenceLinks: project.referenceLinks || [],
     callbackUrl: `${getCallbackBaseUrl()}/api/webhooks/requirement-analysis`,
     webhookSecret: process.env.WEBHOOK_SECRET || '',

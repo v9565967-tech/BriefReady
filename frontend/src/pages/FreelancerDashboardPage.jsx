@@ -121,7 +121,7 @@ export default function FreelancerDashboardPage() {
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search by project name, client name, or email..."
+              placeholder="Search project, client, or email..."
               className="w-full pl-10 pr-4 py-2 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
             />
           </div>
@@ -175,8 +175,9 @@ export default function FreelancerDashboardPage() {
                         </Link>
                         <StatusBadge status={project.projectStatus} />
                       </div>
-                      <p className="text-sm text-slate-600">
-                        Client: <span className="font-medium text-slate-800">{project.clientName}</span> ({project.clientEmail})
+                      <p className="text-sm text-slate-600 break-words">
+                        Client: <span className="font-medium text-slate-800">{project.clientName}</span>{' '}
+                        <span className="break-all">({project.clientEmail})</span>
                       </p>
                       <div className="flex flex-wrap items-center gap-4 text-xs text-slate-500 pt-1">
                         <span>

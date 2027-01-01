@@ -261,7 +261,7 @@ export default function RequirementReviewPage() {
           </div>
           <Link
             to={`/freelancer/projects/${id}/generate`}
-            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-indigo-600 text-white text-sm font-medium hover:bg-indigo-700 shadow-xs"
+            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-indigo-600 text-white text-sm font-medium hover:bg-indigo-700 shadow-xs whitespace-nowrap shrink-0"
           >
             <Sparkles className="w-4 h-4" />
             Proceed to Create UI

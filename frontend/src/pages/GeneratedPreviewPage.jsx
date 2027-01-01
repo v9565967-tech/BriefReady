@@ -8,6 +8,7 @@ import {
   Copy,
   Loader2,
   MonitorPlay,
+  Ban,
 } from 'lucide-react';
 import api from '../api/client';
 import { useToast } from '../context/ToastContext';
@@ -68,6 +69,20 @@ export default function GeneratedPreviewPage() {
       toast.error(err.response?.data?.message || 'Failed to share preview.');
     } finally {
       setSharing(false);
+    }
+  };
+
+  const handleRevokeShare = async () => {
+    try {
+      const res = await api.delete(`/projects/${id}/share`);
+      setProject((prev) => ({
+        ...prev,
+        projectStatus: res.data.projectStatus,
+        share: null,
+      }));
+      toast.info('Client share link revoked.');
+    } catch (err) {
+      toast.error(err.response?.data?.message || 'Failed to revoke share link.');
     }
   };
 
@@ -186,6 +201,13 @@ export default function GeneratedPreviewPage() {
                 Open
                 <ExternalLink className="w-3.5 h-3.5" />
               </a>
+              <button
+                onClick={handleRevokeShare}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-rose-200 text-rose-700 text-xs font-medium hover:bg-rose-50"
+              >
+                <Ban className="w-3.5 h-3.5" />
+                Revoke
+              </button>
             </div>
           </div>
         )}

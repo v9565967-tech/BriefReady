@@ -36,6 +36,7 @@ const dispatchRequirementAnalysis = async (project) => {
     project.projectStatus = 'Failed';
     project.analysisError =
       err.response?.data?.message ||
+      err.response?.data?.error ||
       err.message ||
       'Failed to trigger requirement analysis workflow.';
     await project.save();
@@ -460,37 +461,60 @@ const approveAndGenerateUI = async (req, res) => {
     statusMessage: 'Approved requirements snapshotted. Dispatching to n8n UI generation workflow...',
   });
 
-  // Trigger Workflow 2 asynchronously
+  // Trigger Workflow 2 asynchronously using atomic conditional updates to avoid overwriting fast callbacks
   triggerUIGenerationWebhook(project, job)
     .then(async (result) => {
       if (!result.triggered) {
-        job.status = 'Failed';
-        job.errorMessage = result.reason;
-        job.completedAt = new Date();
-        await job.save();
-
-        project.projectStatus = 'Failed';
-        await project.save();
+        await UIGenerationJob.findOneAndUpdate(
+          { _id: job._id, status: 'Approved for UI Generation' },
+          {
+            $set: {
+              status: 'Failed',
+              errorMessage: result.reason,
+              completedAt: new Date(),
+            },
+          }
+        );
+        await Project.findOneAndUpdate(
+          { _id: project._id, projectStatus: 'Approved for UI Generation' },
+          { $set: { projectStatus: 'Failed' } }
+        );
       } else {
-        job.status = 'Generating Prompt';
-        job.statusMessage = 'n8n workflow triggered. Generating UI prompt...';
-        await job.save();
-
-        project.projectStatus = 'Generating Prompt';
-        await project.save();
+        await UIGenerationJob.findOneAndUpdate(
+          { _id: job._id, status: 'Approved for UI Generation' },
+          {
+            $set: {
+              status: 'Generating Prompt',
+              statusMessage: 'n8n workflow triggered. Generating UI prompt...',
+            },
+          }
+        );
+        await Project.findOneAndUpdate(
+          { _id: project._id, projectStatus: 'Approved for UI Generation' },
+          { $set: { projectStatus: 'Generating Prompt' } }
+        );
       }
     })
     .catch(async (err) => {
-      job.status = 'Failed';
-      job.errorMessage =
+      const errorMessage =
         err.response?.data?.message ||
+        err.response?.data?.error ||
         err.message ||
         'Failed to reach n8n UI generation webhook.';
-      job.completedAt = new Date();
-      await job.save();
-
-      project.projectStatus = 'Failed';
-      await project.save();
+      await UIGenerationJob.findOneAndUpdate(
+        { _id: job._id, status: { $in: ['Approved for UI Generation', 'Generating Prompt'] } },
+        {
+          $set: {
+            status: 'Failed',
+            errorMessage,
+            completedAt: new Date(),
+          },
+        }
+      );
+      await Project.findOneAndUpdate(
+        { _id: project._id, projectStatus: { $in: ['Approved for UI Generation', 'Generating Prompt'] } },
+        { $set: { projectStatus: 'Failed' } }
+      );
     });
 
   res.status(202).json({
@@ -591,6 +615,31 @@ const shareWithClient = async (req, res) => {
   });
 };
 
+// DELETE /api/projects/:id/share (Freelancer)
+const revokeShareWithClient = async (req, res) => {
+  const project = await Project.findById(req.params.id);
+  if (!project) throw new AppError('Project not found.', 404);
+
+  const share = await ProjectShare.findOne({ projectId: project._id, isActive: true });
+  if (!share) {
+    throw new AppError('No active share link found for this project.', 404);
+  }
+
+  share.isActive = false;
+  await share.save();
+
+  if (project.projectStatus === 'Shared with Client') {
+    project.projectStatus = 'Approved';
+    await project.save();
+  }
+
+  res.status(200).json({
+    success: true,
+    message: 'Client share link revoked.',
+    projectStatus: project.projectStatus,
+  });
+};
+
 // GET /api/share/:token (Public - client-safe data only)
 const getPublicSharedPreview = async (req, res) => {
   const share = await ProjectShare.findOne({
@@ -644,5 +693,6 @@ module.exports = {
   getGenerationStatus,
   approvePreview,
   shareWithClient,
+  revokeShareWithClient,
   getPublicSharedPreview,
 };

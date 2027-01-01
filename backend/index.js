@@ -15,7 +15,7 @@ const { notFoundHandler, errorHandler } = require('./middlewares/errorMiddleware
 const app = express();
 const PORT = process.env.PORT || 5000;
 
-const allowedOrigins = (process.env.FRONTEND_URL || 'http://localhost:5173')
+const allowedOrigins = (process.env.FRONTEND_URL || 'https://brief-ready-psi-eight.vercel.app')
   .split(',')
   .map((o) => o.trim())
   .filter(Boolean);

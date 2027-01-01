@@ -20,6 +20,7 @@ const {
   getGenerationStatus,
   approvePreview,
   shareWithClient,
+  revokeShareWithClient,
 } = require('../controllers/projectController');
 
 const router = express.Router();
@@ -53,6 +54,7 @@ router.post('/:id/generate-ui', authorizeRoles('freelancer'), approveAndGenerate
 router.get('/:id/generation-status', authorizeRoles('freelancer'), getGenerationStatus);
 router.post('/:id/approve-preview', authorizeRoles('freelancer'), approvePreview);
 router.post('/:id/share', authorizeRoles('freelancer'), shareWithClient);
+router.delete('/:id/share', authorizeRoles('freelancer'), revokeShareWithClient);
 
 // Shared detail route (Client gets client-safe view, Freelancer gets full view)
 router.get('/:id', authorizeRoles('client', 'freelancer'), getProjectById);

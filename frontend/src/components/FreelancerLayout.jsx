@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import {
   LayoutDashboard,
@@ -7,6 +8,8 @@ import {
   CheckSquare,
   MonitorPlay,
   FileText,
+  Menu,
+  X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 
@@ -14,6 +17,7 @@ export default function FreelancerLayout({ children, projectId }) {
   const { user, logout } = useAuth();
   const location = useLocation();
   const navigate = useNavigate();
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const handleLogout = () => {
     logout();
@@ -60,9 +64,9 @@ export default function FreelancerLayout({ children, projectId }) {
 
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col md:flex-row">
-      <aside className="w-full md:w-64 bg-white border-b md:border-b-0 md:border-r border-slate-200 flex flex-col justify-between shrink-0">
+      <aside className="w-full md:w-64 md:sticky md:top-0 md:h-screen bg-white border-b md:border-b-0 md:border-r border-slate-200 flex flex-col justify-between shrink-0 z-20">
         <div>
-          <div className="h-16 px-5 flex items-center gap-2.5 border-b border-slate-100">
+          <div className="h-16 px-5 flex items-center justify-between border-b border-slate-100">
             <Link to="/" className="flex items-center gap-2.5">
               <div className="w-8 h-8 rounded-lg bg-indigo-600 flex items-center justify-center text-white font-bold text-sm">
                 BR
@@ -76,9 +80,18 @@ export default function FreelancerLayout({ children, projectId }) {
                 </span>
               </div>
             </Link>
+
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen((o) => !o)}
+              className="md:hidden p-2 rounded-lg text-slate-600 hover:bg-slate-100"
+              aria-label="Toggle navigation"
+            >
+              {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
+            </button>
           </div>
 
-          <nav className="p-3 space-y-1">
+          <nav className={`${mobileMenuOpen ? 'block' : 'hidden'} md:block p-3 space-y-1`}>
             <p className="px-3 pt-2 pb-1 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
               Workspace
             </p>
@@ -88,6 +101,7 @@ export default function FreelancerLayout({ children, projectId }) {
                 <Link
                   key={item.to}
                   to={item.to}
+                  onClick={() => setMobileMenuOpen(false)}
                   className={`flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition-colors ${
                     item.active
                       ? 'bg-indigo-50 text-indigo-700'
@@ -112,6 +126,7 @@ export default function FreelancerLayout({ children, projectId }) {
                     <Link
                       key={item.to}
                       to={item.to}
+                      onClick={() => setMobileMenuOpen(false)}
                       className={`flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition-colors ${
                         item.active
                           ? 'bg-indigo-50 text-indigo-700'
@@ -128,7 +143,11 @@ export default function FreelancerLayout({ children, projectId }) {
           </nav>
         </div>
 
-        <div className="p-3 border-t border-slate-100 flex items-center justify-between gap-2">
+        <div
+          className={`${
+            mobileMenuOpen ? 'flex' : 'hidden'
+          } md:flex p-3 border-t border-slate-100 items-center justify-between gap-2`}
+        >
           <div className="min-w-0">
             <p className="text-sm font-medium text-slate-900 truncate">{user?.name}</p>
             <p className="text-xs text-slate-500 truncate">{user?.email}</p>
