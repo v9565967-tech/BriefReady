@@ -17,17 +17,18 @@ const PORT = process.env.PORT || 5000;
 
 const allowedOrigins = (process.env.FRONTEND_URL || 'https://brief-ready-psi-eight.vercel.app')
   .split(',')
-  .map((o) => o.trim())
+  .map((o) => o.trim().replace(/\/+$/, ''))
   .filter(Boolean);
 
 app.use(helmet());
 app.use(
   cors({
     origin: (origin, callback) => {
-      if (!origin || allowedOrigins.includes(origin) || allowedOrigins.includes('*')) {
+      const normalizedOrigin = origin ? origin.replace(/\/+$/, '') : '';
+      if (!origin || allowedOrigins.includes(normalizedOrigin) || allowedOrigins.includes('*')) {
         return callback(null, true);
       }
-      return callback(new Error(`CORS blocked for origin: ${origin}`));
+      return callback(null, false);
     },
     credentials: true,
   })
