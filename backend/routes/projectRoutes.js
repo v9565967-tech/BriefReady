@@ -28,7 +28,7 @@ const router = express.Router();
 router.use(authenticate);
 
 // Client routes
-router.post('/', authorizeRoles('client'), createProject);
+router.post('/', authorizeRoles('client', 'freelancer'), createProject);
 router.get('/client', authorizeRoles('client'), getClientProjects);
 
 // Freelancer routes

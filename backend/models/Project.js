@@ -89,23 +89,23 @@ const clarificationQuestionSchema = new mongoose.Schema(
 const projectSchema = new mongoose.Schema(
   {
     clientId: {
-      type: mongoose.Schema.Types.ObjectId,
-      ref: 'User',
-      required: true,
-      index: true,
-    },
+  type: mongoose.Schema.Types.ObjectId,
+  ref: 'User',
+  default: null,
+  index: true,
+},
     freelancerId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'User',
       default: null,
       index: true,
     },
-    projectName: {
-      type: String,
-      required: [true, 'Project name is required'],
-      trim: true,
-      maxlength: 160,
-    },
+   clientName: {
+  type: String,
+  trim: true,
+  maxlength: 120,
+  default: 'Not provided',
+},
     clientName: {
       type: String,
       required: [true, 'Client name is required'],
@@ -113,11 +113,11 @@ const projectSchema = new mongoose.Schema(
       maxlength: 120,
     },
     clientEmail: {
-      type: String,
-      required: [true, 'Client email is required'],
-      trim: true,
-      lowercase: true,
-    },
+  type: String,
+  trim: true,
+  lowercase: true,
+  default: '',
+},
     originalBrief: {
       type: String,
       required: [true, 'Project brief is required'],

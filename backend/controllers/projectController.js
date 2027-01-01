@@ -1,8 +1,12 @@
+
 const crypto = require('crypto');
+const mongoose = require('mongoose');
+
 const Project = require('../models/Project');
 const UIGenerationJob = require('../models/UIGenerationJob');
 const ProjectShare = require('../models/ProjectShare');
 const AppError = require('../utils/AppError');
+
 const {
   createProjectSchema,
   requirementItemInputSchema,
@@ -13,23 +17,52 @@ const {
   questionUpdateSchema,
   updateProjectMetaSchema,
 } = require('../utils/validators');
+
 const {
   triggerRequirementAnalysisWebhook,
   triggerUIGenerationWebhook,
 } = require('../services/n8nService');
 
+// --------------------------------------------------
+// OWNERSHIP HELPERS
+// --------------------------------------------------
+
+const getFreelancerOwnedProject = async (projectId, freelancerId) => {
+  if (!mongoose.isValidObjectId(projectId)) {
+    throw new AppError('Project not found or you do not have access.', 404);
+  }
+
+  const project = await Project.findOne({
+    _id: projectId,
+    freelancerId,
+  });
+
+  if (!project) {
+    throw new AppError('Project not found or you do not have access.', 404);
+  }
+
+  return project;
+};
+
+// --------------------------------------------------
+// REQUIREMENT ANALYSIS WORKFLOW
+// --------------------------------------------------
+
 const dispatchRequirementAnalysis = async (project) => {
   const requestId = crypto.randomUUID();
+
   project.analysisRequestId = requestId;
   project.projectStatus = 'Analyzing Requirements';
   project.analysisError = '';
+
   await project.save();
 
   try {
     const result = await triggerRequirementAnalysisWebhook(project, requestId);
+
     if (!result.triggered) {
       project.projectStatus = 'Pending';
-      project.analysisError = result.reason;
+      project.analysisError = result.reason || 'Workflow was not triggered.';
       await project.save();
     }
   } catch (err) {
@@ -39,25 +72,34 @@ const dispatchRequirementAnalysis = async (project) => {
       err.response?.data?.error ||
       err.message ||
       'Failed to trigger requirement analysis workflow.';
+
     await project.save();
   }
 };
 
-// POST /api/projects (Client)
+// --------------------------------------------------
+// CREATE PROJECT (CLIENT OR FREELANCER)
+// --------------------------------------------------
+
 const createProject = async (req, res) => {
   const data = createProjectSchema.parse(req.body);
+  const isFreelancer = req.user.role === 'freelancer';
 
   const project = await Project.create({
-    clientId: req.user._id,
+    // A freelancer's project is privately owned by that freelancer.
+    // A client-created project remains owned by that client.
+    clientId: isFreelancer ? null : req.user._id,
+    freelancerId: isFreelancer ? req.user._id : null,
+
     projectName: data.projectName,
-    clientName: data.clientName || req.user.name,
-    clientEmail: data.clientEmail || req.user.email,
+    clientName: data.clientName || (isFreelancer ? 'Not provided' : req.user.name),
+    clientEmail: data.clientEmail || (isFreelancer ? '' : req.user.email),
+
     originalBrief: data.originalBrief,
     referenceLinks: data.referenceLinks || [],
     projectStatus: 'Pending',
   });
 
-  // Trigger Workflow 1 asynchronously without blocking response if n8n is slow
   dispatchRequirementAnalysis(project).catch((err) => {
     console.error('[Workflow1 Dispatch Error]', err.message);
   });
@@ -65,14 +107,19 @@ const createProject = async (req, res) => {
   res.status(201).json({
     success: true,
     project,
-    message: 'Project submitted. Requirement analysis workflow has been initiated.',
+    message: 'Project submitted. Requirement analysis has been initiated.',
   });
 };
 
-// POST /api/projects/:id/retry-analysis (Freelancer)
+// --------------------------------------------------
+// RETRY REQUIREMENT ANALYSIS (FREELANCER)
+// --------------------------------------------------
+
 const retryRequirementAnalysis = async (req, res) => {
-  const project = await Project.findById(req.params.id);
-  if (!project) throw new AppError('Project not found.', 404);
+  const project = await getFreelancerOwnedProject(
+    req.params.id,
+    req.user._id
+  );
 
   await dispatchRequirementAnalysis(project);
 
@@ -82,23 +129,32 @@ const retryRequirementAnalysis = async (req, res) => {
   });
 };
 
-// GET /api/projects/client (Client)
+// --------------------------------------------------
+// GET CLIENT PROJECTS
+// --------------------------------------------------
+
 const getClientProjects = async (req, res) => {
-  const projects = await Project.find({ clientId: req.user._id })
+  const projects = await Project.find({
+    clientId: req.user._id,
+  })
     .select('-projectNotes -aiAnalysis -freelancerEditedRequirements -clarificationQuestions')
     .sort({ createdAt: -1 })
     .lean();
 
   const projectIds = projects.map((p) => p._id);
+
   const shares = await ProjectShare.find({
     projectId: { $in: projectIds },
     isActive: true,
   }).lean();
 
-  const shareMap = new Map(shares.map((s) => [s.projectId.toString(), s]));
+  const shareMap = new Map(
+    shares.map((s) => [s.projectId.toString(), s])
+  );
 
   const enriched = projects.map((project) => {
     const share = shareMap.get(project._id.toString());
+
     return {
       ...project,
       share: share
@@ -118,17 +174,27 @@ const getClientProjects = async (req, res) => {
   });
 };
 
-// GET /api/projects (Freelancer)
+// --------------------------------------------------
+// GET FREELANCER PROJECTS (ONLY THEIR OWN PROJECTS)
+// --------------------------------------------------
+
 const getFreelancerProjects = async (req, res) => {
   const { q, status } = req.query;
-  const filter = {};
+
+  const filter = {
+    freelancerId: req.user._id,
+  };
 
   if (status && status !== 'All') {
     filter.projectStatus = status;
   }
 
   if (q && String(q).trim()) {
-    const regex = new RegExp(String(q).trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+    const regex = new RegExp(
+      String(q).trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&'),
+      'i'
+    );
+
     filter.$or = [
       { projectName: regex },
       { clientName: regex },
@@ -136,27 +202,42 @@ const getFreelancerProjects = async (req, res) => {
     ];
   }
 
-  const projects = await Project.find(filter).sort({ createdAt: -1 }).lean();
+  const projects = await Project.find(filter)
+    .sort({ createdAt: -1 })
+    .lean();
+
   const projectIds = projects.map((p) => p._id);
 
   const [jobs, shares] = await Promise.all([
-    UIGenerationJob.find({ projectId: { $in: projectIds } })
+    UIGenerationJob.find({
+      projectId: { $in: projectIds },
+    })
       .sort({ createdAt: -1 })
       .lean(),
-    ProjectShare.find({ projectId: { $in: projectIds }, isActive: true }).lean(),
+
+    ProjectShare.find({
+      projectId: { $in: projectIds },
+      isActive: true,
+    }).lean(),
   ]);
 
   const latestJobMap = new Map();
+
   for (const job of jobs) {
     const key = job.projectId.toString();
+
     if (!latestJobMap.has(key)) {
       latestJobMap.set(key, job);
     }
   }
-  const shareMap = new Map(shares.map((s) => [s.projectId.toString(), s]));
+
+  const shareMap = new Map(
+    shares.map((s) => [s.projectId.toString(), s])
+  );
 
   const enriched = projects.map((project) => {
     const key = project._id.toString();
+
     return {
       ...project,
       latestJob: latestJobMap.get(key) || null,
@@ -170,20 +251,39 @@ const getFreelancerProjects = async (req, res) => {
   });
 };
 
-// GET /api/projects/:id (Client own or Freelancer)
+// --------------------------------------------------
+// GET SINGLE PROJECT (OWNER ONLY)
+// --------------------------------------------------
+
 const getProjectById = async (req, res) => {
-  const project = await Project.findById(req.params.id).lean();
-  if (!project) throw new AppError('Project not found.', 404);
+  if (!mongoose.isValidObjectId(req.params.id)) {
+    throw new AppError('Project not found or you do not have access.', 404);
+  }
 
-  if (req.user.role === 'client') {
-    if (project.clientId.toString() !== req.user._id.toString()) {
-      throw new AppError('You do not have access to this project.', 403);
-    }
-    const share = await ProjectShare.findOne({
-      projectId: project._id,
-      isActive: true,
-    }).lean();
+  const isClient = req.user.role === 'client';
 
+  const filter = isClient
+    ? {
+        _id: req.params.id,
+        clientId: req.user._id,
+      }
+    : {
+        _id: req.params.id,
+        freelancerId: req.user._id,
+      };
+
+  const project = await Project.findOne(filter).lean();
+
+  if (!project) {
+    throw new AppError('Project not found or you do not have access.', 404);
+  }
+
+  const share = await ProjectShare.findOne({
+    projectId: project._id,
+    isActive: true,
+  }).lean();
+
+  if (isClient) {
     return res.status(200).json({
       success: true,
       project: {
@@ -208,12 +308,13 @@ const getProjectById = async (req, res) => {
     });
   }
 
-  const [latestJob, share] = await Promise.all([
-    UIGenerationJob.findOne({ projectId: project._id }).sort({ createdAt: -1 }).lean(),
-    ProjectShare.findOne({ projectId: project._id, isActive: true }).lean(),
-  ]);
+  const latestJob = await UIGenerationJob.findOne({
+    projectId: project._id,
+  })
+    .sort({ createdAt: -1 })
+    .lean();
 
-  res.status(200).json({
+  return res.status(200).json({
     success: true,
     project: {
       ...project,
@@ -223,18 +324,22 @@ const getProjectById = async (req, res) => {
   });
 };
 
-// PATCH /api/projects/:id (Freelancer)
+// --------------------------------------------------
+// UPDATE PROJECT META
+// --------------------------------------------------
+
 const updateProjectMeta = async (req, res) => {
   const data = updateProjectMetaSchema.parse(req.body);
-  const project = await Project.findById(req.params.id);
-  if (!project) throw new AppError('Project not found.', 404);
 
-  if (!project.freelancerId) {
-    project.freelancerId = req.user._id;
-  }
+  const project = await getFreelancerOwnedProject(
+    req.params.id,
+    req.user._id
+  );
+
   if (data.projectNotes !== undefined) {
     project.projectNotes = data.projectNotes;
   }
+
   if (data.projectStatus !== undefined) {
     project.projectStatus = data.projectStatus;
   }
@@ -247,11 +352,17 @@ const updateProjectMeta = async (req, res) => {
   });
 };
 
-// --- Checklist: Requirements ---
+// --------------------------------------------------
+// REQUIREMENTS CHECKLIST
+// --------------------------------------------------
+
 const addRequirement = async (req, res) => {
   const data = requirementItemInputSchema.parse(req.body);
-  const project = await Project.findById(req.params.id);
-  if (!project) throw new AppError('Project not found.', 404);
+
+  const project = await getFreelancerOwnedProject(
+    req.params.id,
+    req.user._id
+  );
 
   project.freelancerEditedRequirements.push({
     category: data.category,
@@ -259,7 +370,7 @@ const addRequirement = async (req, res) => {
     completed: Boolean(data.completed),
     source: 'freelancer',
   });
-  if (!project.freelancerId) project.freelancerId = req.user._id;
+
   await project.save();
 
   res.status(201).json({
@@ -270,11 +381,17 @@ const addRequirement = async (req, res) => {
 
 const updateRequirement = async (req, res) => {
   const data = requirementUpdateSchema.parse(req.body);
-  const project = await Project.findById(req.params.id);
-  if (!project) throw new AppError('Project not found.', 404);
+
+  const project = await getFreelancerOwnedProject(
+    req.params.id,
+    req.user._id
+  );
 
   const item = project.freelancerEditedRequirements.id(req.params.itemId);
-  if (!item) throw new AppError('Requirement item not found.', 404);
+
+  if (!item) {
+    throw new AppError('Requirement item not found.', 404);
+  }
 
   if (data.category !== undefined) item.category = data.category;
   if (data.description !== undefined) item.description = data.description;
@@ -289,11 +406,16 @@ const updateRequirement = async (req, res) => {
 };
 
 const deleteRequirement = async (req, res) => {
-  const project = await Project.findById(req.params.id);
-  if (!project) throw new AppError('Project not found.', 404);
+  const project = await getFreelancerOwnedProject(
+    req.params.id,
+    req.user._id
+  );
 
   const item = project.freelancerEditedRequirements.id(req.params.itemId);
-  if (!item) throw new AppError('Requirement item not found.', 404);
+
+  if (!item) {
+    throw new AppError('Requirement item not found.', 404);
+  }
 
   item.deleteOne();
   await project.save();
@@ -304,17 +426,24 @@ const deleteRequirement = async (req, res) => {
   });
 };
 
-// --- Checklist: Deliverables ---
+// --------------------------------------------------
+// DELIVERABLES CHECKLIST
+// --------------------------------------------------
+
 const addDeliverable = async (req, res) => {
   const data = deliverableInputSchema.parse(req.body);
-  const project = await Project.findById(req.params.id);
-  if (!project) throw new AppError('Project not found.', 404);
+
+  const project = await getFreelancerOwnedProject(
+    req.params.id,
+    req.user._id
+  );
 
   project.deliverables.push({
     description: data.description,
     completed: Boolean(data.completed),
     source: 'freelancer',
   });
+
   await project.save();
 
   res.status(201).json({
@@ -325,11 +454,17 @@ const addDeliverable = async (req, res) => {
 
 const updateDeliverable = async (req, res) => {
   const data = deliverableUpdateSchema.parse(req.body);
-  const project = await Project.findById(req.params.id);
-  if (!project) throw new AppError('Project not found.', 404);
+
+  const project = await getFreelancerOwnedProject(
+    req.params.id,
+    req.user._id
+  );
 
   const item = project.deliverables.id(req.params.itemId);
-  if (!item) throw new AppError('Deliverable item not found.', 404);
+
+  if (!item) {
+    throw new AppError('Deliverable item not found.', 404);
+  }
 
   if (data.description !== undefined) item.description = data.description;
   if (data.completed !== undefined) item.completed = data.completed;
@@ -343,11 +478,16 @@ const updateDeliverable = async (req, res) => {
 };
 
 const deleteDeliverable = async (req, res) => {
-  const project = await Project.findById(req.params.id);
-  if (!project) throw new AppError('Project not found.', 404);
+  const project = await getFreelancerOwnedProject(
+    req.params.id,
+    req.user._id
+  );
 
   const item = project.deliverables.id(req.params.itemId);
-  if (!item) throw new AppError('Deliverable item not found.', 404);
+
+  if (!item) {
+    throw new AppError('Deliverable item not found.', 404);
+  }
 
   item.deleteOne();
   await project.save();
@@ -358,11 +498,17 @@ const deleteDeliverable = async (req, res) => {
   });
 };
 
-// --- Checklist: Clarification Questions ---
+// --------------------------------------------------
+// CLARIFICATION QUESTIONS
+// --------------------------------------------------
+
 const addClarificationQuestion = async (req, res) => {
   const data = questionInputSchema.parse(req.body);
-  const project = await Project.findById(req.params.id);
-  if (!project) throw new AppError('Project not found.', 404);
+
+  const project = await getFreelancerOwnedProject(
+    req.params.id,
+    req.user._id
+  );
 
   project.clarificationQuestions.push({
     question: data.question,
@@ -370,6 +516,7 @@ const addClarificationQuestion = async (req, res) => {
     completed: Boolean(data.completed),
     source: 'freelancer',
   });
+
   await project.save();
 
   res.status(201).json({
@@ -380,11 +527,17 @@ const addClarificationQuestion = async (req, res) => {
 
 const updateClarificationQuestion = async (req, res) => {
   const data = questionUpdateSchema.parse(req.body);
-  const project = await Project.findById(req.params.id);
-  if (!project) throw new AppError('Project not found.', 404);
+
+  const project = await getFreelancerOwnedProject(
+    req.params.id,
+    req.user._id
+  );
 
   const item = project.clarificationQuestions.id(req.params.itemId);
-  if (!item) throw new AppError('Clarification question not found.', 404);
+
+  if (!item) {
+    throw new AppError('Clarification question not found.', 404);
+  }
 
   if (data.question !== undefined) item.question = data.question;
   if (data.answer !== undefined) item.answer = data.answer;
@@ -399,11 +552,16 @@ const updateClarificationQuestion = async (req, res) => {
 };
 
 const deleteClarificationQuestion = async (req, res) => {
-  const project = await Project.findById(req.params.id);
-  if (!project) throw new AppError('Project not found.', 404);
+  const project = await getFreelancerOwnedProject(
+    req.params.id,
+    req.user._id
+  );
 
   const item = project.clarificationQuestions.id(req.params.itemId);
-  if (!item) throw new AppError('Clarification question not found.', 404);
+
+  if (!item) {
+    throw new AppError('Clarification question not found.', 404);
+  }
 
   item.deleteOne();
   await project.save();
@@ -414,12 +572,16 @@ const deleteClarificationQuestion = async (req, res) => {
   });
 };
 
-// POST /api/projects/:id/generate-ui (Freelancer)
-const approveAndGenerateUI = async (req, res) => {
-  const project = await Project.findById(req.params.id);
-  if (!project) throw new AppError('Project not found.', 404);
+// --------------------------------------------------
+// GENERATE UI
+// --------------------------------------------------
 
-  // Prevent duplicate active generation jobs
+const approveAndGenerateUI = async (req, res) => {
+  const project = await getFreelancerOwnedProject(
+    req.params.id,
+    req.user._id
+  );
+
   const existingActiveJob = await UIGenerationJob.findOne({
     projectId: project._id,
     status: { $in: UIGenerationJob.ACTIVE_STATUSES },
@@ -434,34 +596,39 @@ const approveAndGenerateUI = async (req, res) => {
     });
   }
 
-  // Snapshot approved data from freelancer-edited checklist
   project.approvedRequirements = project.freelancerEditedRequirements.map((r) => ({
     category: r.category,
     description: r.description,
     completed: r.completed,
   }));
-  project.approvedDeliverables = project.deliverables.map((d) => d.description);
+
+  project.approvedDeliverables = project.deliverables.map(
+    (d) => d.description
+  );
+
   project.clarificationAnswers = project.clarificationQuestions
     .filter((q) => q.answer && q.answer.trim().length > 0)
     .map((q) => ({
       question: q.question,
       answer: q.answer.trim(),
     }));
+
   project.requirementsApprovedAt = new Date();
   project.projectStatus = 'Approved for UI Generation';
-  if (!project.freelancerId) project.freelancerId = req.user._id;
+
   await project.save();
 
   const idempotencyKey = `${project._id.toString()}-${crypto.randomUUID()}`;
+
   const job = await UIGenerationJob.create({
     projectId: project._id,
     triggeredBy: req.user._id,
     idempotencyKey,
     status: 'Approved for UI Generation',
-    statusMessage: 'Approved requirements snapshotted. Dispatching to n8n UI generation workflow...',
+    statusMessage:
+      'Approved requirements snapshotted. Dispatching to n8n UI generation workflow...',
   });
 
-  // Trigger Workflow 2 asynchronously using atomic conditional updates to avoid overwriting fast callbacks
   triggerUIGenerationWebhook(project, job)
     .then(async (result) => {
       if (!result.triggered) {
@@ -475,6 +642,7 @@ const approveAndGenerateUI = async (req, res) => {
             },
           }
         );
+
         await Project.findOneAndUpdate(
           { _id: project._id, projectStatus: 'Approved for UI Generation' },
           { $set: { projectStatus: 'Failed' } }
@@ -489,6 +657,7 @@ const approveAndGenerateUI = async (req, res) => {
             },
           }
         );
+
         await Project.findOneAndUpdate(
           { _id: project._id, projectStatus: 'Approved for UI Generation' },
           { $set: { projectStatus: 'Generating Prompt' } }
@@ -501,8 +670,14 @@ const approveAndGenerateUI = async (req, res) => {
         err.response?.data?.error ||
         err.message ||
         'Failed to reach n8n UI generation webhook.';
+
       await UIGenerationJob.findOneAndUpdate(
-        { _id: job._id, status: { $in: ['Approved for UI Generation', 'Generating Prompt'] } },
+        {
+          _id: job._id,
+          status: {
+            $in: ['Approved for UI Generation', 'Generating Prompt'],
+          },
+        },
         {
           $set: {
             status: 'Failed',
@@ -511,8 +686,14 @@ const approveAndGenerateUI = async (req, res) => {
           },
         }
       );
+
       await Project.findOneAndUpdate(
-        { _id: project._id, projectStatus: { $in: ['Approved for UI Generation', 'Generating Prompt'] } },
+        {
+          _id: project._id,
+          projectStatus: {
+            $in: ['Approved for UI Generation', 'Generating Prompt'],
+          },
+        },
         { $set: { projectStatus: 'Failed' } }
       );
     });
@@ -524,14 +705,19 @@ const approveAndGenerateUI = async (req, res) => {
   });
 };
 
-// GET /api/projects/:id/generation-status (Freelancer)
-const getGenerationStatus = async (req, res) => {
-  const project = await Project.findById(req.params.id)
-    .select('projectStatus requirementsApprovedAt')
-    .lean();
-  if (!project) throw new AppError('Project not found.', 404);
+// --------------------------------------------------
+// GENERATION STATUS
+// --------------------------------------------------
 
-  const latestJob = await UIGenerationJob.findOne({ projectId: req.params.id })
+const getGenerationStatus = async (req, res) => {
+  const project = await getFreelancerOwnedProject(
+    req.params.id,
+    req.user._id
+  );
+
+  const latestJob = await UIGenerationJob.findOne({
+    projectId: project._id,
+  })
     .sort({ createdAt: -1 })
     .lean();
 
@@ -542,17 +728,25 @@ const getGenerationStatus = async (req, res) => {
   });
 };
 
-// POST /api/projects/:id/approve-preview (Freelancer)
-const approvePreview = async (req, res) => {
-  const project = await Project.findById(req.params.id);
-  if (!project) throw new AppError('Project not found.', 404);
+// --------------------------------------------------
+// APPROVE PREVIEW
+// --------------------------------------------------
 
-  const latestJob = await UIGenerationJob.findOne({ projectId: project._id }).sort({
-    createdAt: -1,
-  });
+const approvePreview = async (req, res) => {
+  const project = await getFreelancerOwnedProject(
+    req.params.id,
+    req.user._id
+  );
+
+  const latestJob = await UIGenerationJob.findOne({
+    projectId: project._id,
+  }).sort({ createdAt: -1 });
 
   if (!latestJob || !latestJob.previewUrl) {
-    throw new AppError('No generated preview URL is available to approve.', 400);
+    throw new AppError(
+      'No generated preview URL is available to approve.',
+      400
+    );
   }
 
   latestJob.status = 'Approved';
@@ -568,24 +762,42 @@ const approvePreview = async (req, res) => {
   });
 };
 
-// POST /api/projects/:id/share (Freelancer)
-const shareWithClient = async (req, res) => {
-  const project = await Project.findById(req.params.id);
-  if (!project) throw new AppError('Project not found.', 404);
+// --------------------------------------------------
+// SHARE WITH CLIENT
+// --------------------------------------------------
 
-  const latestJob = await UIGenerationJob.findOne({ projectId: project._id }).sort({
-    createdAt: -1,
-  });
+const shareWithClient = async (req, res) => {
+  const project = await getFreelancerOwnedProject(
+    req.params.id,
+    req.user._id
+  );
+
+  const latestJob = await UIGenerationJob.findOne({
+    projectId: project._id,
+  }).sort({ createdAt: -1 });
 
   if (!latestJob || !latestJob.previewUrl) {
-    throw new AppError('A generated preview URL is required before sharing with the client.', 400);
+    throw new AppError(
+      'A generated preview URL is required before sharing with the client.',
+      400
+    );
   }
 
-  if (latestJob.status !== 'Approved' && project.projectStatus !== 'Approved' && project.projectStatus !== 'Shared with Client') {
-    throw new AppError('Please approve the preview before sharing it with the client.', 400);
+  if (
+    latestJob.status !== 'Approved' &&
+    project.projectStatus !== 'Approved' &&
+    project.projectStatus !== 'Shared with Client'
+  ) {
+    throw new AppError(
+      'Please approve the preview before sharing it with the client.',
+      400
+    );
   }
 
-  let share = await ProjectShare.findOne({ projectId: project._id });
+  let share = await ProjectShare.findOne({
+    projectId: project._id,
+  });
+
   if (!share) {
     share = await ProjectShare.create({
       projectId: project._id,
@@ -602,6 +814,7 @@ const shareWithClient = async (req, res) => {
     share.approvedAt = new Date();
     share.previewUrl = latestJob.previewUrl;
     share.generatedPages = latestJob.generatedPages || [];
+
     await share.save();
   }
 
@@ -615,14 +828,26 @@ const shareWithClient = async (req, res) => {
   });
 };
 
-// DELETE /api/projects/:id/share (Freelancer)
-const revokeShareWithClient = async (req, res) => {
-  const project = await Project.findById(req.params.id);
-  if (!project) throw new AppError('Project not found.', 404);
+// --------------------------------------------------
+// REVOKE CLIENT SHARE
+// --------------------------------------------------
 
-  const share = await ProjectShare.findOne({ projectId: project._id, isActive: true });
+const revokeShareWithClient = async (req, res) => {
+  const project = await getFreelancerOwnedProject(
+    req.params.id,
+    req.user._id
+  );
+
+  const share = await ProjectShare.findOne({
+    projectId: project._id,
+    isActive: true,
+  });
+
   if (!share) {
-    throw new AppError('No active share link found for this project.', 404);
+    throw new AppError(
+      'No active share link found for this project.',
+      404
+    );
   }
 
   share.isActive = false;
@@ -640,7 +865,10 @@ const revokeShareWithClient = async (req, res) => {
   });
 };
 
-// GET /api/share/:token (Public - client-safe data only)
+// --------------------------------------------------
+// PUBLIC SHARED PREVIEW
+// --------------------------------------------------
+
 const getPublicSharedPreview = async (req, res) => {
   const share = await ProjectShare.findOne({
     shareToken: req.params.token,
@@ -648,7 +876,10 @@ const getPublicSharedPreview = async (req, res) => {
   }).lean();
 
   if (!share) {
-    throw new AppError('Shared preview link not found or no longer active.', 404);
+    throw new AppError(
+      'Shared preview link not found or no longer active.',
+      404
+    );
   }
 
   const project = await Project.findById(share.projectId)
@@ -672,6 +903,10 @@ const getPublicSharedPreview = async (req, res) => {
     },
   });
 };
+
+// --------------------------------------------------
+// EXPORTS
+// --------------------------------------------------
 
 module.exports = {
   createProject,
